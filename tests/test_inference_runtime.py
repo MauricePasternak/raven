@@ -79,6 +79,18 @@ class FinalImageTests(unittest.TestCase):
 
 
 class InferenceOptionsTests(unittest.TestCase):
+    def test_exact_spacing_keeps_the_requested_grid_for_noninteger_scale(self):
+        image = sitk.Image([17, 19, 23], sitk.sitkFloat32)
+        args = SimpleNamespace(geometry_mode="target_voxel_size_xyz", target_voxel_size_xyz=(0.7,) * 3, cascade_max_step=2.)
+        original = inference._resolve_geometry_spec(args, image)
+        self.assertNotEqual(original.resolved_target_voxel_size_xyz, (0.7,) * 3)
+        args.exact_output_spacing = True
+        exact = inference._resolve_geometry_spec(args, image)
+        result = inference._resample_sitk_image(image, exact.resolved_scale_xyz, 1)
+        self.assertEqual(result.GetSpacing(), (0.7,) * 3)
+        self.assertEqual(result.GetSize(), exact.resolved_output_size_xyz)
+        self.assertEqual(result.GetOrigin(), image.GetOrigin())
+
     def test_layout_and_benchmark_flags_are_independent(self):
         argv = ["inference.py", "--in_name", "input.nii.gz", "--out_name", "output.nii.gz", "--name", "raven"]
         with (

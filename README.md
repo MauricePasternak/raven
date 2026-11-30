@@ -26,13 +26,13 @@ then run from the checkout:
 
 ```bash
 uv sync --locked
-uv run --locked python inference.py --help
+uv run --locked raven-sr --help
 ```
 
 The environment takes about 4 GB on disk, plus uv's cache. CUDA inference
 requires a compatible NVIDIA driver; the lock supplies the CUDA userspace
-libraries, so a system CUDA toolkit is unnecessary. For CPU inference add
-`--no_cuda`; the default patches can require substantial RAM on the CPU.
+libraries, so a system CUDA toolkit is unnecessary. `raven-sr` requires CUDA.
+The low-level `python inference.py` also accepts `--no_cuda`.
 
 ## Inference
 
@@ -57,6 +57,19 @@ uv run --locked --offline python inference.py \
 `--model_path` if `raven.ckpt` is in the checkout's `checkpoints/` directory.
 If you have the published flat `checkpoints.zip` archive, extract `raven.ckpt`
 into that directory.
+
+The installable Typer command accepts the same asset layout, works outside the
+checkout and never downloads weights at runtime:
+
+```sh
+uv run --locked raven-sr -i T1w_fondue.nii.gz -o new-raven --assets-dir "$RAVEN_ASSETS" --dry-run
+```
+
+Remove `--dry-run` to use CUDA. For a common installation set
+`MRI_RESTORATION_ASSETS` and put the files under `raven/checkpoints/raven.ckpt`
+and `raven/torch/hub/checkpoints/vgg16-397923af.pth` beneath that directory.
+`--voxel-size 0.7` requests exact 0.7 mm spacing before inference when it is
+within a single 1x–2x stage. The default remains 2x.
 
 Inference defaults to batch size 1. `--channels_last_3d` changes convolution
 and patch memory layout. `--cudnn_benchmark` enables CUDA convolution
@@ -97,5 +110,3 @@ The eight training YAML files are best-matched central configuration proxies:
 none of the historical runs saved a run-local YAML.  They are suitable for
 reproducible starting points, not proof of exactly how every archived run was
 launched.  Read `configs/README.md` before comparing their losses.
-
-

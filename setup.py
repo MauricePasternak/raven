@@ -1,13 +1,4 @@
-from setuptools import setup, find_packages
+from setuptools import setup
 
-setup(
-    name='taming-transformers',
-    version='0.0.1',
-    description='Taming Transformers for High-Resolution Image Synthesis',
-    packages=find_packages(),
-    install_requires=[
-        'torch',
-        'numpy',
-        'tqdm',
-    ],
-)
+# Inference package metadata and the source allowlist live in pyproject.toml.
+setup()

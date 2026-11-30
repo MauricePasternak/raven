@@ -795,6 +795,13 @@ def _resolve_geometry_spec(args, img):
         input_spacing / scale
         for input_spacing, scale in zip(args.input_spacing_xyz, args.resolved_scale_xyz)
     )
+    if getattr(args, "exact_output_spacing", False):
+        if args.geometry_mode != "target_voxel_size_xyz" or not all(
+            1 <= scale <= min(2, args.cascade_max_step) for scale in args.requested_scale_xyz
+        ):
+            raise ValueError("Exact spacing requires a target within one 1x–2x upsampling stage")
+        args.resolved_target_voxel_size_xyz = args.requested_target_voxel_size_xyz
+        args.resolved_scale_xyz = args.requested_scale_xyz
 
     # Preserve compatibility semantics for any downstream helper that still looks at uf_*.
     args.uf_w = args.resolved_scale_xyz[0]
@@ -1043,6 +1050,9 @@ def options_parse():
     )
     parser.add_argument("--name", type=str, required=True, help="Model identifier for loading.")
     parser.add_argument("--model_path", type=str, default=None, help="Directory containing the checkpoint.")
+    parser.add_argument("--published_config", action="store_true", help="Require the bundled v18 raven.yaml.")
+    parser.add_argument("--exact_output_spacing", action="store_true",
+                        help="Use exact requested spacing before inference; round dimensions only (one stage).")
     parser.add_argument("--use_amp", action="store_true", default=False)
     parser.add_argument("--no_cuda", action="store_true", default=False)
     parser.add_argument("--channels_last_3d", action="store_true", help="Use channels-last 3D patch and convolution layouts.")
@@ -1751,13 +1761,6 @@ def _run_inference(args):
             max(1, int(round(size * scale)))
             for size, scale in zip(input_size_xyz, stage_scale_xyz)
         )
-        resolved_stage_scale_xyz = tuple(
-            output_size / input_size
-            for output_size, input_size in zip(output_size_xyz, input_size_xyz)
-        )
-        resolved_stage_target_voxel_size_xyz = tuple(
-            spacing / scale for spacing, scale in zip(input_spacing_xyz, resolved_stage_scale_xyz)
-        )
         stage_orientation_code = _get_orientation_code(current_img.GetDirection())
 
         logger.info("\n" + "=" * 80)
@@ -1773,10 +1776,7 @@ def _run_inference(args):
         )
         logger.info(f"  output size_xyz={_format_triplet(output_size_xyz)}")
         logger.info(
-            f"  resolved_target_voxel_size_xyz(mm)={_format_triplet(resolved_stage_target_voxel_size_xyz, digits=6)}"
-        )
-        logger.info(
-            f"  output spacing_xyz(mm)={_format_triplet(resolved_stage_target_voxel_size_xyz, digits=6)}"
+            f"  output spacing_xyz(mm)={_format_triplet(stage_requested_target_voxel_size_xyz, digits=6)}"
         )
 
         if len(schedule) > 1:

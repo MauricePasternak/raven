@@ -540,6 +540,11 @@ def model_loading_wizard_ae_v2(args, logger):
         os.path.dirname(script_dir_abs),
         os.path.dirname(ckpt_dir_abs)
     ])
+    if getattr(args, "published_config", False):
+        config_dir = os.path.join(script_dir_abs, "configs")
+        if expected_config_filename != "raven.yaml" or not os.path.isfile(os.path.join(config_dir, "raven.yaml")):
+            raise ValueError("Published RAVEN requires raven.ckpt and the bundled configs/raven.yaml")
+        potential_config_dirs = [config_dir]
 
     # De-duplicate and ensure directories exist
     valid_config_search_dirs = []
