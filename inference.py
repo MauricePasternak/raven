@@ -707,6 +707,25 @@ def _resample_sitk_image(img, scale_xyz, order):
     )
 
 
+def _compact_final_image(image):
+    if image.GetPixelID() != sitk.sitkFloat64:
+        return image
+
+    # Check the final voxels in blocks; no tolerance or full-volume comparison buffer.
+    voxels = sitk.GetArrayViewFromImage(image).reshape(-1)
+    block_size = 1_048_576
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        for start in range(0, voxels.size, block_size):
+            block = voxels[start : start + block_size]
+            if not np.array_equal(block, block.astype(np.float32)):
+                return image
+
+    compact = sitk.Cast(image, sitk.sitkFloat32)
+    for key in image.GetMetaDataKeys():
+        compact.SetMetaData(key, image.GetMetaData(key))
+    return compact
+
+
 def _split_stem_and_ext(path_obj):
     name = path_obj.name
     lower_name = name.lower()
@@ -1023,9 +1042,11 @@ def options_parse():
         choices=["masked_nonlinear", "masked_linear", "nonlinear", "linear", "none"],
     )
     parser.add_argument("--name", type=str, required=True, help="Model identifier for loading.")
-    parser.add_argument("--model_path", type=str, default=None)
+    parser.add_argument("--model_path", type=str, default=None, help="Directory containing the checkpoint.")
     parser.add_argument("--use_amp", action="store_true", default=False)
     parser.add_argument("--no_cuda", action="store_true", default=False)
+    parser.add_argument("--channels_last_3d", action="store_true", help="Use channels-last 3D patch and convolution layouts.")
+    parser.add_argument("--cudnn_benchmark", action="store_true", help="Enable cuDNN convolution autotuning during CUDA inference.")
     parser.add_argument("--batch_size", type=str, default="1", help="Number of patches per forward pass, or 'auto'.")
     parser.add_argument("--cpu_threads", type=str, default="auto", help="CPU thread budget, or 'auto'.")
     parser.add_argument("--cpu_interop_threads", type=str, default="auto", help="PyTorch CPU inter-op threads, or 'auto'.")
@@ -1214,6 +1235,10 @@ def options_parse():
         args.device = torch.device("cpu")
         logger.info("Using CPU.")
 
+    if args.cudnn_benchmark and args.device.type != "cuda":
+        parser.error("--cudnn_benchmark requires CUDA inference.")
+    args.patch_memory_format = torch.channels_last_3d if args.channels_last_3d else torch.preserve_format
+
     if args.batch_size_requested == "auto":
         args.batch_size = 1
         args.batch_size_auto = True
@@ -1281,7 +1306,9 @@ def _repeat_patch_batch(sample_patches_cpu, batch_size):
 
 
 def _autotune_try_forward(model, sample_patches_cpu, batch_size, args_obj, is_film_model, source_spacing_xyz, target_spacing_xyz):
-    patches = _repeat_patch_batch(sample_patches_cpu, batch_size).to(args_obj.device)
+    patches = _repeat_patch_batch(sample_patches_cpu, batch_size).to(
+        args_obj.device, memory_format=args_obj.patch_memory_format
+    )
     forward_kwargs = {}
     if is_film_model:
         source_spacing_tensor = torch.tensor(source_spacing_xyz, dtype=torch.float32, device=args_obj.device).unsqueeze(0)
@@ -1457,7 +1484,7 @@ def run_autoencoder_3d(
     with torch.no_grad():
         progress_bar = tqdm(total=len(loader), desc="patches_zyx", file=sys.stdout, ncols=98, leave=False)
         for batch in loader:
-            patches = batch["patch"].to(args_obj.device)
+            patches = batch["patch"].to(args_obj.device, memory_format=args_obj.patch_memory_format)
             z_idx, y_idx, x_idx = batch["indices"][0].int(), batch["indices"][1].int(), batch["indices"][2].int()
             batch_size = patches.shape[0]
             forward_kwargs = {}
@@ -1592,6 +1619,24 @@ def process_one_stage(current_input_img, stage_scale_xyz, args, model, params_mo
 # ---------------------------- Main ----------------------------
 def main():
     args = options_parse()
+    if not args.cudnn_benchmark:
+        return _run_inference(args)
+
+    previous_benchmark = torch.backends.cudnn.benchmark
+    try:
+        torch.backends.cudnn.benchmark = True
+        return _run_inference(args)
+    finally:
+        torch.backends.cudnn.benchmark = previous_benchmark
+
+
+def _convert_inference_conv3d_weights(model):
+    for layer in model.modules():
+        if isinstance(layer, (torch.nn.Conv3d, torch.nn.ConvTranspose3d)) and not torch.nn.parameter.is_lazy(layer.weight):
+            torch.nn.utils.convert_conv3d_weight_memory_format(layer, torch.channels_last_3d)
+
+
+def _run_inference(args):
     start_total = time.time()
     in_path = Path(args.in_name).resolve()
     out_path = Path(args.out_name).resolve()
@@ -1671,6 +1716,9 @@ def main():
     try:
         model, params_model, is_film = model_loading_wizard_ae_v2(args, logger)
         model.to(args.device)
+        if args.channels_last_3d:
+            _convert_inference_conv3d_weights(model)
+        logger.info(f"channels_last_3d={args.channels_last_3d} cudnn_benchmark={torch.backends.cudnn.benchmark}")
         logger.info(f"Model loaded successfully. FiLM={is_film}")
     except Exception as exc:
         logger.exception(f"Model loading failed: {exc}")
@@ -1745,7 +1793,8 @@ def main():
             is_film,
             stage_label=f"{stage_index}/{len(schedule)}",
         )
-        sitk.WriteImage(stage_output_img, str(stage_output_path))
+        image_to_write = _compact_final_image(stage_output_img) if stage_index == len(schedule) else stage_output_img
+        sitk.WriteImage(image_to_write, str(stage_output_path))
         logger.info(f"Successfully wrote stage {stage_index} output.")
 
         previous_input_path = current_input_path

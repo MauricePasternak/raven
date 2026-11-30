@@ -1,9 +1,12 @@
 # pytorch_diffusion + derived encoder decoder
 import math
+from threading import Lock
 import torch
 import torch.nn as nn
 import numpy as np
 import torch.nn.functional as F
+from torch.backends.cuda import SDPAParams, can_use_efficient_attention
+from torch.nn.attention import SDPBackend, sdpa_kernel
 
 import torch, warnings, functools, os
 
@@ -2526,6 +2529,35 @@ class Normalize(nn.Module):
             return x
         return self.norm(x)
 
+# SDPA backend flags are process-wide, including across DataParallel replicas.
+_attention_backend_lock = Lock()
+_ATTENTION_SCORE_BYTES = 32 * 1024**2
+
+
+def _eval_fp32_attention(query, key, value):
+    # Fused SDPA needs [batch, heads, tokens, channels] with unit channel stride.
+    query, key, value = (tensor.unsqueeze(1).contiguous() for tensor in (query, key, value))
+    with _attention_backend_lock:
+        with sdpa_kernel(SDPBackend.EFFICIENT_ATTENTION):
+            params = SDPAParams(query, key, value, None, 0.0, False, False)
+            if can_use_efficient_attention(params):
+                try:
+                    return F.scaled_dot_product_attention(query, key, value).squeeze(1)
+                except RuntimeError as exc:
+                    if not str(exc).startswith(("No available kernel.", "cutlassF: no kernel found to launch")):
+                        raise
+
+        # Softmax is independent across queries. Each chunk must see every key.
+        score_row_bytes = max(1, query.shape[0] * key.shape[-2] * query.element_size())
+        chunk_size = max(1, _ATTENTION_SCORE_BYTES // score_row_bytes)
+        with sdpa_kernel(SDPBackend.MATH):
+            output = [
+                F.scaled_dot_product_attention(chunk, key, value)
+                for chunk in query.split(chunk_size, dim=-2)
+            ]
+    return torch.cat(output, dim=-2).squeeze(1)
+
+
 class CrossResolutionAttention3D(nn.Module):
     """
     Attention mechanism where the original 3D input (queries) attends to
@@ -2613,14 +2645,13 @@ class CrossResolutionAttention3D(nn.Module):
         # key shape:   (b, num_down_voxels, c)
         # value shape: (b, num_down_voxels, c)
         # Output shape: (b, num_orig_voxels, c)
-        attn_output_reshaped = F.scaled_dot_product_attention(
-            query,
-            key,
-            value,
-            attn_mask=None,  # No mask typically needed for this non-causal cross-attention
-            dropout_p=self.attention_dropout_p if self.training else 0.0, # Apply dropout only during training
-            is_causal=False
-        )
+        if not self.training and query.is_cuda and query.dtype == torch.float32:
+            attn_output_reshaped = _eval_fp32_attention(query, key, value)
+        else:
+            attn_output_reshaped = F.scaled_dot_product_attention(
+                query, key, value,
+                dropout_p=self.attention_dropout_p if self.training else 0.0,
+            )
 
         # 5. Reshape attended output back to original spatial dimensions
         # (b, N_orig, c) -> (b, c, N_orig) -> (b, c, h, w, z)
@@ -2677,14 +2708,17 @@ class Encoder3D_v3(nn.Module):
         self.conv_out = nn.Conv3d(in_ch, 2*z_channels if double_z else z_channels, 3, padding=1)
 
     def forward(self, x):
-        temb, hs = None, [self.conv_in(x)]
-        for lvl in range(len(self.down)):
-            for blk in self.down[lvl].block:
-                h = blk(hs[-1], temb); hs.append(h)
-                if self.down[lvl].attn: h = self.down[lvl].attn[len(hs)-2](h); hs[-1] = h
-            if hasattr(self.down[lvl], "downsample"):
-                hs.append(self.down[lvl].downsample(hs[-1]))
-        h = hs[-1]; h = self.mid.block_1(h, temb); h = self.mid.attn_1(h); h = self.mid.block_2(h, temb)
+        temb, h = None, self.conv_in(x)
+        for level in self.down:
+            for index, block in enumerate(level.block):
+                h = block(h, temb)
+                if level.attn:
+                    h = level.attn[index](h)
+            if hasattr(level, "downsample"):
+                h = level.downsample(h)
+        h = self.mid.block_1(h, temb)
+        h = self.mid.attn_1(h)
+        h = self.mid.block_2(h, temb)
         return self.conv_out(nonlinearity(self.norm_out(h)))
 
 class Decoder3D_v3(nn.Module):

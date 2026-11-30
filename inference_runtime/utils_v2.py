@@ -397,6 +397,35 @@ def filename_wizard(img_filename, save_as, save_as_new_orig):
             results['is_gzip_in'], results['is_gzip_out'], results['is_gzip_innew'])
 
 
+def _load_published_inference(model_class, params, checkpoint_path, logger):
+    from taming.models.autoencoders import AutoencoderKL3DV5
+    from taming.models.mri_autoencoders import AutoencoderKL3DMRI
+
+    # The published checkpoint predates these auxiliary modules. They are
+    # unused only because this model inherits V5's inference methods unchanged.
+    if model_class is not AutoencoderKL3DMRI or any(
+        getattr(model_class, method) is not getattr(AutoencoderKL3DV5, method)
+        for method in ("forward", "encode", "decode")
+    ):
+        raise ValueError("Published RAVEN must use the inherited V5 forward, encode, and decode")
+    if params.get("ckpt_path") or params.get("ignore_keys"):
+        raise ValueError("Published RAVEN expects a single checkpoint with no ignored keys")
+    params.lossconfig.params.offline = True
+    model = model_class(**params)
+    state = torch.load(checkpoint_path, map_location="cpu", weights_only=True)["state_dict"]
+    missing, unexpected = model.load_state_dict(state, strict=False)
+    auxiliary_prefixes = ("contextual_merger.", "synthseg_adapter.", "metadata_conditioner.")
+    missing_required = [key for key in missing if not key.startswith(auxiliary_prefixes)]
+    if missing_required or unexpected:
+        raise ValueError(
+            f"RAVEN checkpoint mismatch: missing required tensors={missing_required}; "
+            f"unexpected tensors={unexpected}"
+        )
+    if missing:
+        logger.info(f"Published RAVEN checkpoint omits {len(missing)} unused auxiliary tensors.")
+    return model
+
+
 def model_loading_wizard_ae_v2(args, logger):
     """
     Loads the appropriate AE model (KL, VQ, or FiLM) by reading the target
@@ -533,12 +562,20 @@ def model_loading_wizard_ae_v2(args, logger):
             found = True
             break
 
+    runtime_dir = Path(script_dir_abs).resolve()
+    published_config = config_file is not None and Path(config_file).resolve() in (
+        runtime_dir / "configs/raven.yaml",
+        runtime_dir.parent / "configs/raven.yaml",
+    )
+
     # Load the found config file
     if found and config_file:
         logger.info(f"Loading config from {config_file}")
         try:
             config = OmegaConf.load(config_file)
         except Exception as e:
+            if published_config:
+                raise
             logger.error(f"Error loading config file {config_file}: {e}. Proceeding without config.")
             config = None # Ensure config is None if loading fails
     else:
@@ -562,11 +599,13 @@ def model_loading_wizard_ae_v2(args, logger):
             model_class = getattr(module, class_name)
             logger.info(f"Successfully resolved model class from config: {model_class.__name__}")
         except Exception as e:
+            if published_config:
+                raise
             logger.warning(f"Failed to load model class from config target '{target_class_path}': {e}. Will try checkpoint hparams.")
             model_class = None
 
     # Try 2: From checkpoint hparams if config failed or missing target
-    if model_class is None:
+    if model_class is None and not published_config:
         logger.info("Attempting to determine model class from checkpoint hyperparameters...")
         try:
             # Load checkpoint on CPU to inspect hparams safely
@@ -623,8 +662,9 @@ def model_loading_wizard_ae_v2(args, logger):
     logger.info(f"Loading checkpoint weights into instance of {model_class.__name__}")
     model = None
     try:
-        # Prefer load_from_checkpoint if the class supports it (e.g., LightningModule)
-        if hasattr(model_class, 'load_from_checkpoint'):
+        if published_config:
+            model = _load_published_inference(model_class, config.model.params, checkpoint_path, logger)
+        elif hasattr(model_class, 'load_from_checkpoint'):
             model = model_class.load_from_checkpoint(
                 checkpoint_path=checkpoint_path,
                 strict=False, # Allow missing/unexpected keys initially
@@ -636,6 +676,8 @@ def model_loading_wizard_ae_v2(args, logger):
             raise NotImplementedError("Fallback needed") # Trigger fallback
 
     except Exception as e1:
+        if published_config:
+            raise
         # Fallback to manual instantiation + load_state_dict
         logger.warning(f"load_from_checkpoint failed or not available ({e1}). Attempting fallback with manual instantiation + state_dict load.")
 

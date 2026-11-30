@@ -1,9 +1,7 @@
 # RAVEN
 
 ### IMPORTANT NOTE: RAVEN was trained on different modality images denoised with FONDUE (FONDUE_LT from https://github.com/waadgo/FONDUE). It is recommended to denoise them first with FONDUE, as performance was not measured on other denoising methods (nor on non-denoised images) 
-Install the recorded Python dependencies, extract the Zenodo checkpoint archive at the repository
-root, and run either root-level entry point.  It contains no raw MRI volumes
-or HDF5 training data.
+The repository contains no raw MRI volumes or HDF5 training data.
 
 This is research software, not a clinical device.  Validate image geometry,
 intensity behavior, and output quality for the specific data before using any
@@ -20,58 +18,61 @@ result in a scientific analysis.
 | `checkpoints/` | Zenodo payload destination; its manifest identifies one selected checkpoint per network architecture. |
 | `data_generation/` | NIfTI-to-HDF5 preparation and manifest-building utilities. |
 
-## Installation
+## Install v18 inference with uv
 
-Use Python 3.10 in an isolated environment.  The requirements are a practical
-source-environment specification
-
-```bash
-git clone https://github.com/waadgo/raven/ raven
-cd raven
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements-raven.txt
-```
-
-`SimpleITK` preserves the input image geometry during v18 inference.  CUDA use
-also requires a PyTorch build and driver compatible with the machine; CPU mode
-is supported with `--no_cuda`.
-
-## Download the Zenodo checkpoints
+The lockfile targets Linux x86-64 with Python 3.14, PyTorch 2.14.1 and
+torchvision 0.29.1 (CUDA 13.2 builds). Install [uv](https://docs.astral.sh/uv/),
+then run from the checkout:
 
 ```bash
-wget -O checkpoints.zip \
-  "https://zenodo.org/records/21999063/files/checkpoints.zip?download=1"
-
-unzip -q checkpoints.zip -d .
+uv sync --locked
+uv run --locked python inference.py --help
 ```
 
-`checkpoints/raven.ckpt` is the default v18 inference checkpoint.
+The environment takes about 4 GB on disk, plus uv's cache. CUDA inference
+requires a compatible NVIDIA driver; the lock supplies the CUDA userspace
+libraries, so a system CUDA toolkit is unnecessary. For CPU inference add
+`--no_cuda`; the default patches can require substantial RAM on the CPU.
 
 ## Inference
 
+Use existing copies of `raven.ckpt` from [Zenodo](https://zenodo.org/records/21999063)
+and the cached torchvision `vgg16-397923af.pth`. The published model's loader
+reads these files locally and uses the bundled LPIPS weights. Set `--model_path`
+to the directory containing `raven.ckpt` and `TORCH_HOME` to the directory
+containing `hub/checkpoints/vgg16-397923af.pth`.
+
 ```bash
-TORCH_HOME="$PWD/weights/torch" \
-python inference.py \
-  --in_name input.nii.gz \
+RAVEN_ASSETS=/path/to/raven-assets
+TORCH_HOME="$RAVEN_ASSETS/torch" \
+uv run --locked --offline python inference.py \
+  --in_name input_fondue.nii.gz \
   --out_name output_raven.nii.gz \
   --name raven \
-  --model_path checkpoints \
+  --model_path "$RAVEN_ASSETS/checkpoints" \
   --scale_xyz 2,2,2
 ```
 
-For a CPU-only run, add `--no_cuda --cpu_threads auto --num_workers auto
---batch_size auto`.  Write to a new output path: this historical inference
-script can overwrite an existing requested output.  Image/header geometry and
-CLI scale values use `x,y,z`; NumPy patch sizes and strides use `Z,Y,X`.
-Continuous MRI intensities use the selected interpolation (linear by default).
+`--offline` tells uv to use installed or cached packages. You can omit
+`--model_path` if `raven.ckpt` is in the checkout's `checkpoints/` directory.
+If you have the published flat `checkpoints.zip` archive, extract `raven.ckpt`
+into that directory.
 
-Outside the audited image, `TORCH_HOME` points torchvision to its local cache.
-If `weights/torch/hub/checkpoints/vgg16-397923af.pth` is absent, torchvision
-may download it on first use. 
+Inference defaults to batch size 1. `--channels_last_3d` changes convolution
+and patch memory layout. `--cudnn_benchmark` enables CUDA convolution
+autotuning, which can increase warm-up time and workspace use. Both are
+independent, off by default, and should be benchmarked on the target GPU.
+
+Write to a new output path: inference can overwrite an existing output.
+SimpleITK preserves image geometry. CLI scale values use `x,y,z`; patch
+sizes and strides use `Z,Y,X`. Continuous MRI intensities use linear
+interpolation by default. A float64 final volume is stored as float32 only
+if every voxel is exactly representable in float32.
 
 ## Training
+
+Historical training and `infer.py` use the separate Python 3.10 environment
+described by `requirements-raven.txt` (`python -m pip install -r requirements-raven.txt`).
 
 Prepare local data first.  The CSV's first column must contain one NIfTI path
 per row; accepted headers are `path`, `file`, `filename`, `image`, or `nifti`.

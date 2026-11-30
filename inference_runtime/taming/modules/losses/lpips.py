@@ -1,5 +1,6 @@
 """Stripped version of https://github.com/richzhang/PerceptualSimilarity/tree/master/models"""
 
+from pathlib import Path
 import torch
 import torch.nn as nn
 from torchvision import models
@@ -10,23 +11,27 @@ from taming.util import get_ckpt_path
 
 class LPIPS(nn.Module):
     # Learned perceptual metric
-    def __init__(self, use_dropout=True):
+    def __init__(self, use_dropout=True, *, offline=False):
         super().__init__()
         self.scaling_layer = ScalingLayer()
         self.chns = [64, 128, 256, 512, 512]  # vg16 features
-        self.net = vgg16(pretrained=True, requires_grad=False)
+        self.net = vgg16(pretrained=True, requires_grad=False, offline=offline)
         self.lin0 = NetLinLayer(self.chns[0], use_dropout=use_dropout)
         self.lin1 = NetLinLayer(self.chns[1], use_dropout=use_dropout)
         self.lin2 = NetLinLayer(self.chns[2], use_dropout=use_dropout)
         self.lin3 = NetLinLayer(self.chns[3], use_dropout=use_dropout)
         self.lin4 = NetLinLayer(self.chns[4], use_dropout=use_dropout)
-        self.load_from_pretrained()
+        self.load_from_pretrained(offline=offline)
         for param in self.parameters():
             param.requires_grad = False
 
-    def load_from_pretrained(self, name="vgg_lpips"):
-        ckpt = get_ckpt_path(name, "taming/modules/autoencoder/lpips")
-        self.load_state_dict(torch.load(ckpt, map_location=torch.device("cpu")), strict=False)
+    def load_from_pretrained(self, name="vgg_lpips", *, offline=False):
+        if offline:
+            ckpt = Path(__file__).resolve().parents[1] / "autoencoder/lpips/vgg.pth"
+        else:
+            ckpt = get_ckpt_path(name, "taming/modules/autoencoder/lpips")
+        state = torch.load(ckpt, map_location="cpu", weights_only=True if offline else None)
+        self.load_state_dict(state, strict=False)
         print("loaded pretrained LPIPS loss from {}".format(ckpt))
 
     @classmethod
@@ -89,9 +94,19 @@ class NetLinLayer(nn.Module):
 
 
 class vgg16(torch.nn.Module):
-    def __init__(self, requires_grad=False, pretrained=True):
+    def __init__(self, requires_grad=False, pretrained=True, *, offline=False):
         super(vgg16, self).__init__()
-        vgg_pretrained_features = models.vgg16(pretrained=pretrained).features
+        if offline and pretrained:
+            weights = models.VGG16_Weights.IMAGENET1K_V1
+            checkpoint = Path(torch.hub.get_dir()) / "checkpoints" / weights.url.rsplit("/", 1)[-1]
+            if not checkpoint.is_file():
+                raise FileNotFoundError(f"Missing cached VGG16 weights: {checkpoint}. Set TORCH_HOME to the cache root.")
+            # Mirror torchvision's pretrained construction, using only the local cache.
+            vgg = models.vgg16(weights=None, init_weights=False)
+            vgg.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True))
+        else:
+            vgg = models.vgg16(pretrained=pretrained)
+        vgg_pretrained_features = vgg.features
         self.slice1 = torch.nn.Sequential()
         self.slice2 = torch.nn.Sequential()
         self.slice3 = torch.nn.Sequential()

@@ -2752,6 +2752,7 @@ class LPIPSWithDiscriminator3D_v8_3(nn.Module):
                  adaptweight_clamp_to=1e4,
                  planes=("xy", "xz", "yz"),  # NEW
                  use_amp=True,               # NEW
+                 offline=False,
                  ):
         super().__init__()
         # ---------- unchanged hyper‑parameters ----------
@@ -2767,7 +2768,7 @@ class LPIPSWithDiscriminator3D_v8_3(nn.Module):
         self.use_amp            = use_amp
 
         # ---------- LPIPS -----------
-        self.lpips_model = LPIPS().eval()    # will be (re)moved to correct device on demand
+        self.lpips_model = LPIPS(offline=offline).eval()    # will be (re)moved to correct device on demand
 
         # ---------- other parts identical to v8_2_aniso ----------
         self.logvar = nn.Parameter(torch.ones(size=()) * logvar_init)
