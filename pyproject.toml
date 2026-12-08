@@ -31,7 +31,7 @@ dependencies = [
 ]
 
 [project.scripts]
-raven-sr = "raven_inference.cli:app"
+raven = "raven_inference.cli:app"
 
 [tool.setuptools]
 packages = ["raven_inference"]

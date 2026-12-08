@@ -26,12 +26,12 @@ then run from the checkout:
 
 ```bash
 uv sync --locked
-uv run --locked raven-sr --help
+uv run --locked raven --help
 ```
 
 The environment takes about 4 GB on disk, plus uv's cache. CUDA inference
 requires a compatible NVIDIA driver; the lock supplies the CUDA userspace
-libraries, so a system CUDA toolkit is unnecessary. `raven-sr` requires CUDA.
+libraries, so a system CUDA toolkit is unnecessary. `raven` requires CUDA.
 The low-level `python inference.py` also accepts `--no_cuda`.
 
 ## Inference
@@ -62,7 +62,7 @@ The installable Typer command accepts the same asset layout, works outside the
 checkout and never downloads weights at runtime:
 
 ```sh
-uv run --locked raven-sr -i T1w_fondue.nii.gz -o new-raven --assets-dir "$RAVEN_ASSETS" --dry-run
+uv run --locked raven -i T1w_fondue.nii.gz -o new-raven --assets-dir "$RAVEN_ASSETS" --dry-run
 ```
 
 Remove `--dry-run` to use CUDA. For a common installation set
