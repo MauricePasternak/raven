@@ -11,7 +11,7 @@ from restoration_common.cli import (
     GPU,
     Input,
     Mask,
-    Output,
+    OutputFile,
     Radius,
     Threads,
     application,
@@ -27,7 +27,7 @@ app = application()
 @app.command()
 def raven_sr(
     input: Input,
-    output_dir: Output,
+    output_file: OutputFile,
     batch_size: Batch = 1,
     threads: Threads = 4,
     gpu_id: GPU = 0,
@@ -102,14 +102,11 @@ def raven_sr(
             0,
             "--batch_size",
             batch_size,
-            "--proc_time_txt",
-            output.parent / "raven_timing.txt",
         ]
 
     restore(
         input,
-        output_dir,
-        suffix="raven",
+        output_file,
         expected_grid=expected_grid,
         backend=backend,
         gpu_id=gpu_id,
