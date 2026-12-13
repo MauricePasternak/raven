@@ -7,8 +7,10 @@ import numpy as np
 import typer
 from restoration_common.cli import (
     Batch,
+    Device,
     DryRun,
     GPU,
+    Geometry,
     Input,
     Mask,
     OutputFile,
@@ -30,6 +32,7 @@ def raven_sr(
     output_file: OutputFile,
     batch_size: Batch = 1,
     threads: Threads = 4,
+    device: Device = "cuda",
     gpu_id: GPU = 0,
     seed: Annotated[
         int,
@@ -48,6 +51,8 @@ def raven_sr(
         ),
     ] = None,
     output_mask: Mask = None,
+    geometry: Geometry = "auto",
+    mask_geometry: Geometry = "auto",
     mask_dilate_mm: Radius = 0,
     dry_run: DryRun = False,
 ):
@@ -109,9 +114,12 @@ def raven_sr(
         output_file,
         expected_grid=expected_grid,
         backend=backend,
+        device=device,
         gpu_id=gpu_id,
         threads=threads,
         output_mask=output_mask,
+        geometry=geometry,
+        mask_geometry=mask_geometry,
         mask_dilate_mm=mask_dilate_mm,
         dry_run=dry_run,
     )
