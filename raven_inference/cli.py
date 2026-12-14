@@ -10,6 +10,7 @@ from restoration_common.cli import (
     Device,
     DryRun,
     GPU,
+    GpuLock,
     Geometry,
     Input,
     Mask,
@@ -34,6 +35,7 @@ def raven_sr(
     threads: Threads = 4,
     device: Device = "cuda",
     gpu_id: GPU = 0,
+    gpu_lock: GpuLock = None,
     seed: Annotated[
         int,
         typer.Option(min=0, max=4294967295, help="NumPy and PyTorch seed.", rich_help_panel="Execution"),
@@ -116,6 +118,7 @@ def raven_sr(
         backend=backend,
         device=device,
         gpu_id=gpu_id,
+        gpu_lock=gpu_lock,
         threads=threads,
         output_mask=output_mask,
         geometry=geometry,
